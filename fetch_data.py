@@ -123,12 +123,21 @@ def finra_margin() -> Series:
     """FINRA 엑셀의 'Debit Balances in Customers' Securities Margin Accounts' (월, 백만 달러)."""
     z = zipfile.ZipFile(io.BytesIO(http_get(FINRA_XLSX)))
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    shared = ["".join(t.text or "" for t in si.iter(f"{{{ns['m']}}}t"))
-              for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
+    # 2026-12 이후 파일에는 공유 문자열 표가 없고 셀에 문자열이 직접 들어 있다(inlineStr).
+    try:
+        shared = ["".join(t.text or "" for t in si.iter(f"{{{ns['m']}}}t"))
+                  for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
+    except KeyError:
+        shared = []
     out: Series = []
     for row in ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall(".//m:sheetData/m:row", ns):
         vals = []
         for c in row.findall("m:c", ns):
+            if c.get("t") == "inlineStr":
+                inline = c.find("m:is", ns)
+                vals.append("".join(t.text or "" for t in inline.iter(f"{{{ns['m']}}}t"))
+                            if inline is not None else None)
+                continue
             v = c.find("m:v", ns)
             vals.append(None if v is None else shared[int(v.text)] if c.get("t") == "s" else v.text)
         ym = vals[0] if vals else None
