@@ -11,7 +11,7 @@
 
 ## 어떻게 동작하나
 
-1. `fetch_data.py` — FRED(키 없는 CSV), Yahoo Finance, FINRA에서 16개 시계열을 받아 `data/raw.json` 으로 저장합니다.
+1. `fetch_data.py` — FRED(키 없는 엑셀), Yahoo Finance, FINRA에서 16개 시계열을 받아 `data/raw.json` 으로 저장합니다.
 2. `signals.py` — 금요일마다 그 주까지 **실제로 발표된 값만** 써서 20개 지표를 판정합니다.
    조건을 2주 연속 충족해야 켜지고, 2주 연속 충족하지 못해야 꺼집니다. 결과는 `data/signals.json` 입니다.
 3. `index.html` — `data/signals.json` 을 읽어 요약, 2007년부터의 주별 차트, 지표 카드를 보여 줍니다.

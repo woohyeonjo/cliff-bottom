@@ -77,10 +77,12 @@ C7과 B5는 같은 원자료의 반대 방향이지만, 금리 동결 기간에�
 | SPY, RSP, XLY, XLP | Yahoo 수정 종가 (배당 반영) | 일 | 주마다 마지막 값 | 2006-01 |
 | VIX | Yahoo ^VIX | 일 | 주마다 마지막 값 | 2006-01 |
 | VIX3M | Yahoo ^VIX3M | 일 | 주마다 마지막 값 | 2006-07 |
-| BAA10Y, T10Y3M, DFF | FRED CSV (키 없음) | 일 | 주마다 마지막 값 | 1954~1986 |
-| NFCI, ICSA | FRED CSV | 주 | 그대로 | 1967~1971 |
-| SAHM, PERMIT, UMCSENT | FRED CSV | 월 | 그대로 | 1952~1960 |
+| BAA10Y, T10Y3M, DFF | FRED 엑셀 (키 없음) | 일 | 주마다 마지막 값 | 1954~1986 |
+| NFCI, ICSA | FRED 엑셀 | 주 | 그대로 | 1967~1971 |
+| SAHM, PERMIT, UMCSENT | FRED 엑셀 | 월 | 그대로 | 1952~1960 |
 | MARGIN | FINRA margin-statistics.xlsx | 월 | 그대로 | 1997-01 |
+
+- FRED 는 그래프 엑셀 내보내기(`fredgraph.xls`, 내용은 xlsx)로 받는다. 처음에는 CSV 내보내기(`fredgraph.csv`)를 썼는데, 2026-12-19~20 Actions 에서 일부 시리즈가 간헐적으로 HTTP 403 을 받았다. CSV 쪽에만 Akamai 봇 차단이 붙어 있어 스크립트 요청이 막힌 것이고, 같은 호스트의 엑셀 내보내기는 차단 없이 내려온다. 엑셀을 받지 못하면 CSV 로 한 번 더 시도한다.
 
 - 일간 시계열은 주(토~금)마다 마지막 관측치만 저장한다. 날짜는 실제 관측일이다 (금요일이 휴장이면 목요일).
   이번 주처럼 아직 금요일이 오지 않은 주도 최신 관측치가 들어간다.

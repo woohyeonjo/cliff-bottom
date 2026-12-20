@@ -1,6 +1,7 @@
 """절벽과 바닥 지표에 쓸 원자료를 받아 data/raw.json 으로 저장한다.
 
-- FRED: 키 없이 CSV 다운로드 주소(fredgraph.csv)를 쓴다.
+- FRED: 키 없이 엑셀 내보내기(fredgraph.xls)를 쓴다. CSV 내보내기(fredgraph.csv)는
+  Akamai 봇 차단에 걸려 간헐적으로 403 을 주므로 엑셀을 먼저 받고, 실패하면 CSV 로 다시 받는다.
 - Yahoo Finance: 일봉 차트 API. ETF 는 배당을 반영한 수정 종가, 지수는 종가.
 - FINRA: 월간 마진 부채 엑셀 파일.
 
@@ -33,7 +34,13 @@ import zipfile
 from pathlib import Path
 
 UA = {"User-Agent": "Mozilla/5.0 (cliff-bottom)"}
+# fredgraph.xls 는 이름과 달리 실제 내용은 xlsx(zip)다. 같은 데이터를 주는 fredgraph.csv 는
+# Akamai 봇 차단이 붙어 있어 스크립트 요청을 간헐적으로 403 으로 막는다(2026-12-19~20 Actions 실패).
+FRED_XLSX = "https://fred.stlouisfed.org/graph/fredgraph.xls?id={}"
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={}"
+XLSX_NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+# 엑셀 1900 날짜 체계의 일련번호를 날짜로 바꿀 때 빼는 기준일(1900-03-01 이후 날짜 기준).
+XLSX_EPOCH = dt.date(1899, 12, 30)
 YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{}?period1={}&period2={}&interval=1d"
 FINRA_XLSX = "https://www.finra.org/sites/default/files/2021-03/margin-statistics.xlsx"
 
@@ -92,8 +99,35 @@ def http_get(url: str, tries: int = 3) -> bytes:
     raise last
 
 
-def fred(symbol: str) -> Series:
-    rows = csv.reader(io.StringIO(http_get(FRED_CSV.format(symbol)).decode("utf-8")))
+def xlsx_open(body: bytes) -> tuple[zipfile.ZipFile, list[str]]:
+    """xlsx(zip)를 열고 공유 문자열 표를 읽는다. 표가 없는 파일(인라인 문자열만 쓰는 파일)은 빈 목록이다."""
+    z = zipfile.ZipFile(io.BytesIO(body))
+    try:
+        shared = ["".join(t.text or "" for t in si.iter(f"{{{XLSX_NS['m']}}}t"))
+                  for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", XLSX_NS)]
+    except KeyError:
+        shared = []
+    return z, shared
+
+
+def xlsx_cell(c: ET.Element, shared: list[str]) -> str | None:
+    """xlsx 셀 하나의 문자열 값. 공유 문자열(t=\"s\")과 인라인 문자열(t=\"inlineStr\")을 모두 읽는다."""
+    t = c.get("t")
+    if t == "inlineStr":
+        inline = c.find("m:is", XLSX_NS)
+        return "".join(x.text or "" for x in inline.iter(f"{{{XLSX_NS['m']}}}t")) if inline is not None else None
+    v = c.find("m:v", XLSX_NS)
+    if v is None:
+        return None
+    return shared[int(v.text)] if t == "s" else v.text
+
+
+def fred_csv(symbol: str) -> Series:
+    return parse_fred_csv(http_get(FRED_CSV.format(symbol)).decode("utf-8"))
+
+
+def parse_fred_csv(text: str) -> Series:
+    rows = csv.reader(io.StringIO(text))
     next(rows)  # 머리글
     out: Series = []
     for row in rows:
@@ -101,6 +135,43 @@ def fred(symbol: str) -> Series:
             continue
         out.append((dt.date.fromisoformat(row[0]), float(row[1])))
     return out
+
+
+def fred_xls(symbol: str) -> Series:
+    return parse_fred_xls(http_get(FRED_XLSX.format(symbol)))
+
+
+def parse_fred_xls(body: bytes) -> Series:
+    """FRED 그래프의 엑셀 내보내기(fredgraph.xls = xlsx)를 시계열로 바꾼다.
+
+    첫 시트는 README, 둘째 시트가 관측치다. 첫 줄은 머리글(observation_date, 값),
+    그 아래는 A열에 엑셀 날짜 일련번호, B열에 값이 들어 있고, 값이 없는 관측은 B열 셀 자체가 없다.
+    """
+    z, shared = xlsx_open(body)
+    sheets = ET.fromstring(z.read("xl/workbook.xml")).findall(".//m:sheets/m:sheet", XLSX_NS)
+    rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+    rid = sheets[1].get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+    target = rels[rid].lstrip("/")
+    if not target.startswith("xl/"):
+        target = "xl/" + target
+    out: Series = []
+    rows = ET.fromstring(z.read(target)).findall(".//m:sheetData/m:row", XLSX_NS)
+    for row in rows[1:]:  # 첫 줄은 머리글
+        cells = {c.get("r", "").rstrip("0123456789"): c for c in row.findall("m:c", XLSX_NS)}
+        a = xlsx_cell(cells["A"], shared) if "A" in cells else None
+        b = xlsx_cell(cells["B"], shared) if "B" in cells else None
+        if not a or b is None or b == ".":
+            continue
+        out.append((XLSX_EPOCH + dt.timedelta(days=int(float(a))), float(b)))
+    return out
+
+
+def fred(symbol: str) -> Series:
+    # 엑셀 내보내기를 먼저 쓰고, 받지 못하면 CSV 내보내기로 한 번 더 시도한다.
+    try:
+        return fred_xls(symbol)
+    except Exception:  # noqa: BLE001 — CSV 는 간헐적으로 403 이지만 되는 때도 있다
+        return fred_csv(symbol)
 
 
 def yahoo(symbol: str, field: str) -> Series:
@@ -121,25 +192,11 @@ def yahoo(symbol: str, field: str) -> Series:
 
 def finra_margin() -> Series:
     """FINRA 엑셀의 'Debit Balances in Customers' Securities Margin Accounts' (월, 백만 달러)."""
-    z = zipfile.ZipFile(io.BytesIO(http_get(FINRA_XLSX)))
-    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     # 2026-12 이후 파일에는 공유 문자열 표가 없고 셀에 문자열이 직접 들어 있다(inlineStr).
-    try:
-        shared = ["".join(t.text or "" for t in si.iter(f"{{{ns['m']}}}t"))
-                  for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns)]
-    except KeyError:
-        shared = []
+    z, shared = xlsx_open(http_get(FINRA_XLSX))
     out: Series = []
-    for row in ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall(".//m:sheetData/m:row", ns):
-        vals = []
-        for c in row.findall("m:c", ns):
-            if c.get("t") == "inlineStr":
-                inline = c.find("m:is", ns)
-                vals.append("".join(t.text or "" for t in inline.iter(f"{{{ns['m']}}}t"))
-                            if inline is not None else None)
-                continue
-            v = c.find("m:v", ns)
-            vals.append(None if v is None else shared[int(v.text)] if c.get("t") == "s" else v.text)
+    for row in ET.fromstring(z.read("xl/worksheets/sheet1.xml")).findall(".//m:sheetData/m:row", XLSX_NS):
+        vals = [xlsx_cell(c, shared) for c in row.findall("m:c", XLSX_NS)]
         ym = vals[0] if vals else None
         if ym and len(ym) == 7 and ym[4] == "-" and len(vals) > 1 and vals[1]:
             out.append((dt.date(int(ym[:4]), int(ym[5:]), 1), float(vals[1])))
@@ -262,6 +319,8 @@ def main() -> int:
         data["series"][sid] = encode(src, series)
         if series and (today - series[-1][0]).days > STALE_DAYS[src["freq"]]:
             data["warnings"][sid] = f"마지막 관측 {series[-1][0]} ({(today - series[-1][0]).days}일 전)"
+        if src["kind"] == "fred":
+            time.sleep(1)  # FRED robots.txt 의 Crawl-delay: 1
 
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(dump(data), encoding="utf-8")
